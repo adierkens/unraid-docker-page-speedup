@@ -7,15 +7,15 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.12.07}"
+VERSION="${1:-2026.12.16}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
-PLUGIN_URL="https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg"
-SUPPORT_URL="https://github.com/ghzgod/unraid-docker-page-speedup"
+PLUGIN_URL="https://raw.githubusercontent.com/adierkens/unraid-docker-page-speedup/main/docker.page.speedup.plg"
+SUPPORT_URL="https://github.com/adierkens/unraid-docker-page-speedup"
 
 # --- payload files installed to /usr/local/emhttp/plugins/<name>/ ----------
-FILES=(dockerclient_speedup.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
+FILES=(dockerclient_speedup.php webgui_speedup.php ca_home.php lifecycle.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
 
 # guard: CDATA cannot contain ]]>
 for f in "${FILES[@]}"; do
@@ -34,16 +34,23 @@ cat <<XMLHEAD
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "$NAME">
-<!ENTITY author  "ghzgod">
+<!ENTITY author  "adierkens">
 <!ENTITY version "$VERSION">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "$PLUGIN_URL">
 <!ENTITY support "$SUPPORT_URL">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="7.3.2" icon="bolt" support="&support;">
 
 <CHANGES>
 ##$VERSION
+- This fork receives updates from adierkens/unraid-docker-page-speedup. It preserves existing Docker template caching and stats settings.
+- Optional shared webGUI worker, theme and footer checks reduce repeated work across pages.
+- Optional Docker Folders overlay suppression keeps the hidden table loading in the background.
+- Optional Community Applications Home rankings, compatibility lookup and unchanged catalog write checks. Apps may report Modified Code. Disable before updating Community Applications.
+- Verify originals, backups and staged files before replacement. Leave running collectors alone. All three new settings default to off.
+
+##2026.12.07
 - Fix: the speedup now works on a stock Unraid server. The patch step needed
   python3, which Unraid does not include, so on most servers it quietly rolled
   back and the Docker page stayed slow. It now runs with the PHP that every
@@ -85,6 +92,7 @@ cat <<XMLHEAD
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+set -e
 # Unraid's <FILE Name> installer only writes a target that does not already
 # exist, so upgrading over a running install would silently keep the previous
 # version's payload and only add genuinely new files. Clear the payload
@@ -105,6 +113,7 @@ cat <<'POSTINSTALL'
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+set -e
 # seed persistent config on flash (preserve user settings across updates)
 mkdir -p /boot/config/plugins/docker.page.speedup
 [ -f /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg ] || \
@@ -113,7 +122,7 @@ mkdir -p /boot/config/plugins/docker.page.speedup
 chmod +x /usr/local/emhttp/plugins/docker.page.speedup/apply.sh \
          /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh
 # apply per the saved config
-bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh
+bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh || exit 1
 echo "----------------------------------------------------"
 echo " Unraid Docker Page Speedup installed."
 echo " Settings -> Utilities -> Unraid Docker Page Speedup (or the bolt icon)."
@@ -126,7 +135,8 @@ echo "----------------------------------------------------"
 <FILE Run="/bin/bash" Method="remove">
 <INLINE>
 <![CDATA[
-bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh 2>/dev/null
+set -e
+bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh || exit 1
 rm -rf /usr/local/emhttp/plugins/docker.page.speedup
 rm -rf /boot/config/plugins/docker.page.speedup
 ]]>

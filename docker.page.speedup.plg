@@ -1,15 +1,22 @@
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
-<!ENTITY author  "ghzgod">
-<!ENTITY version "2026.12.07">
+<!ENTITY author  "adierkens">
+<!ENTITY version "2026.12.16">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
-<!ENTITY plugin  "https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg">
-<!ENTITY support "https://github.com/ghzgod/unraid-docker-page-speedup">
+<!ENTITY plugin  "https://raw.githubusercontent.com/adierkens/unraid-docker-page-speedup/main/docker.page.speedup.plg">
+<!ENTITY support "https://github.com/adierkens/unraid-docker-page-speedup">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="7.3.2" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.12.16
+- This fork receives updates from adierkens/unraid-docker-page-speedup. It preserves existing Docker template caching and stats settings.
+- Optional shared webGUI worker, theme and footer checks reduce repeated work across pages.
+- Optional Docker Folders overlay suppression keeps the hidden table loading in the background.
+- Optional Community Applications Home rankings, compatibility lookup and unchanged catalog write checks. Apps may report Modified Code. Disable before updating Community Applications.
+- Verify originals, backups and staged files before replacement. Leave running collectors alone. All three new settings default to off.
+
 ##2026.12.07
 - Fix: the speedup now works on a stock Unraid server. The patch step needed
   python3, which Unraid does not include, so on most servers it quietly rolled
@@ -52,6 +59,7 @@
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+set -e
 # Unraid's <FILE Name> installer only writes a target that does not already
 # exist, so upgrading over a running install would silently keep the previous
 # version's payload and only add genuinely new files. Clear the payload
@@ -116,95 +124,459 @@ exit(0);
 </INLINE>
 </FILE>
 
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/webgui_speedup.php">
+<INLINE>
+<![CDATA[
+<?php
+if (PHP_SAPI !== 'cli') exit(1);
+
+function layoutSource($source) {
+    $snapshot = <<<'PHP'
+        // Linux comm is truncated to 15 bytes. Use it only to shortlist candidates.
+        $dpsWorkerRunning = (static function ($running) {
+            $names = [];
+            foreach ($running as $row) {
+                $names[substr(basename(explode(':', $row, 2)[0]), 0, 15)] = true;
+            }
+            $namespaces = [];
+            foreach (['cgroup','ipc','mnt','net','pid','time','user','uts'] as $ns) {
+                $link = @readlink("/proc/self/ns/$ns");
+                if ($link === false) return null;
+                $namespaces[$ns] = $link;
+            }
+            $pids = [];
+            $entries = @scandir('/proc', SCANDIR_SORT_NONE);
+            if (!$entries) return null;
+            foreach ($entries as $pid) {
+                if (!ctype_digit($pid)) continue;
+                $name = rtrim((string)@file_get_contents("/proc/$pid/comm"), "\n");
+                if (isset($names[$name])) $pids[$name][] = $pid;
+            }
+            return static function ($path) use ($pids, $namespaces) {
+                foreach ($pids[substr(basename($path), 0, 15)] ?? [] as $pid) {
+                    foreach ($namespaces as $ns => $link) {
+                        if (@readlink("/proc/$pid/ns/$ns") !== $link) continue 2;
+                    }
+                    // Recheck the full script at use. Unknown interpreters fall back to Unraid.
+                    $cmd = @file_get_contents("/proc/$pid/cmdline", false, null, 0, 512);
+                    if ($cmd === "/usr/bin/php\0-q\0$path\0" || $cmd === "/bin/bash\0$path\0") return true;
+                }
+                return false;
+            };
+        })($running);
+PHP;
+    $skip = '            if ($dpsWorkerRunning && $dpsWorkerRunning("$docroot/$script")) continue;';
+    $theme = <<<'PHP'
+// The stock helper rewrites log.htm on every navigation, even when the CSS is identical.
+$dpsLogColor = @hash_file('sha256', "$docroot/plugins/dynamix/include/ThemeHelper.php") === 'bd4d5c5dade53682ddac6ae552eebfe5e6769445f6fc0196eb554d950fb4d5e7'
+    ? $themeHelper->getFgColor() : null;
+$dpsLogHash = match ($dpsLogColor) {
+    '#1c1c1c' => '874f1eaadba4428da910d6a10cc310a9b2b021c75ac2911c3e8af89fc46735df',
+    '#f2f2f2' => '42b029e1eed91e621368ae28f526253113304402f161542ca917821bd75c391d',
+    default => null,
+};
+if (!$dpsLogHash || @hash_file('sha256', "$docroot/plugins/dynamix.docker.manager/log.htm") !== $dpsLogHash) {
+    $themeHelper->updateDockerLogColor($docroot);
+}
+unset($dpsLogColor, $dpsLogHash);
+PHP;
+    $display = <<<'PHP'
+        if (in_array($myPage['name'] ?? '', ['Dashboard','Docker','Apps','Main','Shares','Settings','Tools','VMs','Plugins','USB','Plex_Streams',
+            'AddContainer','UpdateContainer','AddVM','UpdateVM','VMTemplates',
+            'DockerSettings','DockerFolders','ca_settings','AutoUpdateApps','VMSettings','CPUset','NetworkSettings',
+            'ManagementAccess','DateTime','DisplaySettings','Diagnostics'], true)) {
+            if ($button['name'] === 'nutFooter' && isset($path)
+                && (stripos($path, 'dashboard') === false || $path === 'Dashboard')
+                && hash('sha256', $button['text']) === '3fd836dee3d28420440c12d04524c87bf7e9226e662177369a417de9f57354db'
+                && @hash_file('sha256', "$docroot/plugins/nut-dw/include/nut_config.php") === 'a84a0491b62c6efa6ceff84c050f20a7e8c36b47813f1d659c968c0714df16d4') {
+                $dpsNut = @parse_ini_file('/boot/config/plugins/nut-dw/nut-dw.cfg');
+                $dpsSkipFooter = is_array($dpsNut) && ($dpsNut['SERVICE'] ?? null) === 'disable'
+                    && ($dpsNut['FOOTER'] ?? 'disable') === 'disable';
+                unset($dpsNut);
+                if ($dpsSkipFooter && $path === 'Dashboard') {
+                    // A manually started upsmon can appear after the earlier Nchan scan.
+                    $dpsSkipFooter = (static function () {
+                        $pids = @scandir('/proc', SCANDIR_SORT_NONE);
+                        if (!$pids || !in_array((string)getmypid(), $pids, true)) return false;
+                        foreach ($pids as $pid) {
+                            if (!ctype_digit($pid)) continue;
+                            $name = @file_get_contents("/proc/$pid/comm");
+                            if (!$name || !str_ends_with($name, "\n") || rtrim($name, "\n") === 'upsmon') return false;
+                        }
+                        return true;
+                    })();
+                }
+                if ($dpsSkipFooter) continue;
+            }
+        }
+        if ($button['name'] === 'TempButton'
+            && hash('sha256', $button['text']) === '7d62a8ef2669500f765b182efd9cec7bbd114d19aff0a3679bdb2770eac706b2'
+            && isset($dpsWorkerRunning) && $dpsWorkerRunning("$docroot/plugins/dynamix.system.temp/nchan/system_temp")) {
+            $button['text'] = str_replace('exec("pgrep system_temp")', 'true', $button['text']);
+        }
+PHP;
+    $loop = '        foreach ($running as $row) {';
+    $check = '            $output = [];';
+    $buttons = '    foreach ($buttonPages as $button) {';
+    return strtr($source, [
+        $loop => $snapshot."\n".$loop,
+        $check => $skip."\n".$check,
+        '$themeHelper->updateDockerLogColor($docroot);' => $theme,
+        $buttons => $buttons."\n".$display,
+    ]);
+}
+
+function panelSource($source) {
+    $timer = <<<'JS'
+function loadlist(init) {
+  timers.docker = setTimeout(function(){$('div.spinner.fixed').show('slow');},500);
+JS;
+    $replacement = <<<'JS'
+function dpsHiddenNativeTable() {
+  var table = document.getElementById('docker_containers');
+  var wrapper = table && table.closest('.TableContainer');
+  // Folders hides this wrapper inline. A closed legacy accordion can still be opened.
+  if (!wrapper || wrapper.style.display !== 'none' || table.closest('details')
+      || !$('#docker-folders-frame').is(':visible') || $(table).is(':visible')) return null;
+  return table;
+}
+function loadlist(init) {
+  var hiddenInitialLoad = false;
+  timers.docker = setTimeout(function(){
+    // The native buttons have no dimensions until loadlist finishes, even when enabled.
+    hiddenInitialLoad = init === true && $('.js-actions').css('display') === 'none' && !!dpsHiddenNativeTable();
+    if (!hiddenInitialLoad) $('div.spinner.fixed').show('slow');
+  },500);
+JS;
+    $hide = "\$('div.spinner.fixed').hide('slow');";
+    return strtr($source, [$timer => $replacement, $hide => "if (!hiddenInitialLoad) $hide"]);
+}
+]]>
+</INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/ca_home.php">
+<INLINE>
+<![CDATA[
+<?php
+if (PHP_SAPI !== 'cli') exit(1);
+
+function homeSource($source) {
+    $conversion = <<<'PHP'
+// Docker Page Speedup: CA conversion v1
+function dpsSaveConverted($path, $converted) {
+  global $caPaths;
+  // getGlobals loaded this request's catalog. Compare after all private XML
+  // checks, including order and keys. Never cache across requests.
+  if (!isset($GLOBALS['script']) && $converted === $GLOBALS['templates'] && !$caPaths['humanReadable']
+      && @file_get_contents($path, false, null, 0, 2) === 'a:') {
+    // CA also maintains a plugin support index. Repair missing/stale copies.
+    $plugins = [];
+    foreach ($converted as $key => $row) {
+      if (!empty($row['Plugin'])) {
+        $plugins[$key] = ['PluginURL'=>$row['PluginURL'], 'Support'=>$row['Support']];
+      }
+    }
+    $expected = json_encode($plugins, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+    if ($expected !== false && @file_get_contents($caPaths['community-templates-info-old']) === $expected) {
+      return;
+    }
+  }
+  writeJsonFile($path, $converted);
+}
+
+PHP;
+    $home = <<<'PHP'
+function dpsTemplateLookup($file) {
+  $indexes = [];
+  return static function ($key, $value, $start = 0) use ($file, &$indexes) {
+    // Only index packed feeds and exact text keys. Preserve CA's loose comparisons otherwise.
+    if (!is_string($value) || $value === '' || is_numeric($value) || !is_array($file) || !array_is_list($file)
+        || !is_int($start) || $start < 0) {
+      return searchArray($file, $key, $value, $start);
+    }
+    if (!isset($indexes[$key])) {
+      $indexes[$key] = [];
+      foreach ($file as $i => $row) {
+        $candidate = $row[$key] ?? null;
+        if ($candidate === null) continue;
+        if (!is_string($candidate)) {
+          $indexes[$key] = false;
+          break;
+        }
+        $indexes[$key][$candidate][] = $i;
+      }
+    }
+    if ($indexes[$key] === false) return searchArray($file, $key, $value, $start);
+    foreach ($indexes[$key][$value] ?? [] as $i) {
+      if ($i >= $start) return $i;
+    }
+    return false;
+  };
+}
+
+function dpsSortTemplates(&$file, $home = false) {
+  global $sortOrder;
+  $field = $sortOrder['sortBy'] ?? null;
+  if (count($file) < 2 || !in_array($sortOrder['sortDir'] ?? null, ['Up','Down'], true)
+      || !in_array($field, ['Name','SortName','SortAuthor','FirstSeen','RecommendedDate','trending','downloads',
+          'trendDelta','Featured','topTrending','topPerforming','random'], true)) {
+    usort($file, 'mySort');
+    return;
+  }
+  // CA changes this global on the first comparison, including for subsequent result groups.
+  if ($field === 'Name') $field = $sortOrder['sortBy'] = 'SortName';
+  $text = $field === 'SortName' || $field === 'SortAuthor';
+  $raw = $field === 'downloads' || $field === 'trendDelta';
+  $keys = [];
+  foreach ($file as $row) {
+    $value = $row[$field] ?? '';
+    $supported = $text ? is_string($value) :
+      ($value === '' || is_numeric($value) || (!$raw && is_bool($value)));
+    if (!$supported || (is_float($value) && !is_finite($value))) {
+      usort($file, 'mySort');
+      return;
+    }
+    $keys[] = $raw ? $value : strtolower((string)$value);
+  }
+  $file = array_values($file);
+  if ($home && $sortOrder['sortDir'] === 'Down') {
+    // PHP 8 preserves tie order. Home stops at the first few eligible rows.
+    arsort($keys, SORT_REGULAR);
+    $file = (static function ($rows, $keys) {
+      foreach ($keys as $index => $_) yield $rows[$index];
+    })($file, $keys);
+    return;
+  }
+  // Break ties by input position, so multisort never compares whole templates.
+  $positions = array_keys($keys);
+  $direction = $sortOrder['sortDir'] === 'Down' ? SORT_DESC : SORT_ASC;
+  array_multisort($keys, $direction, SORT_REGULAR, $positions, SORT_ASC, SORT_NUMERIC, $file);
+}
+
+PHP;
+    // A third catalog write outside getConvertedTemplates must remain unconditional.
+    $convert = 'function getConvertedTemplates() {';
+    $start = strpos($source, $convert);
+    $end = strpos($source, "\n}", $start);
+    $write = 'writeJsonFile($caPaths[\'community-templates-info\'],$myTemplates);';
+    $body = str_replace($write, str_replace('writeJsonFile', 'dpsSaveConverted', $write),
+        substr($source, $start, $end - $start));
+    $source = substr_replace($source, $conversion."\n".$body, $start, $end - $start);
+    $rank = 'function appOfDay($file) {';
+    return strtr($source, [
+        $rank => $home."\n".$rank,
+        'usort($file,"mySort");' => 'dpsSortTemplates($file, true);',
+        '  $appfeedCA = searchArray($GLOBALS[\'templates\'],"PluginURL",' =>
+            '  $appfeedCA = dpsTemplateLookup($GLOBALS[\'templates\'])("PluginURL",',
+    ]);
+}
+]]>
+</INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/lifecycle.php">
+<INLINE>
+<![CDATA[
+<?php
+if (PHP_SAPI !== 'cli') exit(1);
+require_once __DIR__.'/webgui_speedup.php';
+require_once __DIR__.'/ca_home.php';
+
+// Relative path, enabled value, original SHA-256, patched SHA-256.
+const TARGETS = [
+    'TEMPLATE_CACHE' => ['dynamix.docker.manager/include/DockerClient.php', '1',
+        'df6bda14817a2b1cd52cee4d7cf14a0e69272bef1be6aea73a692cce251a5826',
+        '452db30260b597826d7c53769a6b75a3b35ade66713d78b7e17748ee46ce45d0'],
+    'STATS_INTERVAL' => ['dynamix.docker.manager/nchan/docker_load', null,
+        '5092a17ddfdccfda8fdb78626a16ce857695170983d93aee0bdb6935bef2a3bf', null],
+    'NCHAN_BATCH' => ['dynamix/include/DefaultPageLayout.php', '3',
+        '8267cb23acf4af1204ff0525757a32d9129d8712d26d20f1f08ecedd14013bb4',
+        '1df8f3587b9ef416b751794945eca1e3f697f4eb92c2974dd8493547fb63cfec'],
+    'DOCKER_SPINNER' => ['dynamix.docker.manager/DockerContainers.page', '1',
+        'f87cda51ab7241f16721bfcdcf946d6de74906323ca810f8023c15789d4592f1',
+        'ee4cb226f44d95673f61e90820b2ae8dbf7130059c4e9c5caeb5565d2a3daac1'],
+    'CA_HOME' => ['community.applications/include/exec.php', '1',
+        '5c3997d8564018970c71b2451ed835c9c387d0970c7eb6c0a811167bad25f04d',
+        'ab2239f8b4e5d1f28912b5b0c3a9fc88ba8d2ad20dad8532f1e2350e6940622e'],
+];
+const CA_HELPERS_SHA256 = '130ae1a2f9a9ed1496c540d70b72131c915ce319463c6b5f72f4895745ed9e4d';
+
+function requireOk($ok, $message) {
+    if (!$ok) throw new RuntimeException($message);
+}
+
+function readSource($path) {
+    clearstatcache(true, $path);
+    requireOk(!is_link($path) && is_file($path), "Expected a regular file: $path");
+    $data = file_get_contents($path);
+    requireOk($data !== false && $data !== '', "Cannot read $path");
+    return $data;
+}
+
+function stageSource($path, $data) {
+    $tmp = dirname($path).'/.dps-'.bin2hex(random_bytes(12));
+    $fp = fopen($tmp, 'xb');
+    requireOk($fp, "Cannot stage $path");
+    register_shutdown_function(static function () use ($tmp) {
+        if (file_exists($tmp)) unlink($tmp);
+    });
+    $written = fwrite($fp, $data);
+    $mode = fileperms($path);
+    requireOk(fclose($fp) && $written === strlen($data) && $mode !== false
+        && chmod($tmp, $mode & 0777), "Staging failed: $path");
+    return $tmp;
+}
+
+function runPhp(array $args) {
+    $cmd = array_merge([PHP_BINARY, '-d', 'short_open_tag=1'], $args);
+    exec(implode(' ', array_map('escapeshellarg', $cmd)).' 2>&1', $lines, $rc);
+    requireOk($rc === 0, implode(' ', $lines) ?: "PHP command failed ($rc)");
+}
+
+function isPatched($key, $live) {
+    [, , $stockHash, $patchedHash] = TARGETS[$key];
+    if ($key !== 'STATS_INTERVAL') return hash('sha256', $live) === $patchedHash;
+    // Only the busy interval can vary. Keep the idle sleep and all other bytes pinned.
+    $stock = preg_replace('/sleep\((?:[2-9]|[1-5][0-9]|60)\);(?=\s*}\s*}\s*\z)/', 'sleep(1);', $live);
+    return $stock !== $live && hash('sha256', $stock) === $stockHash;
+}
+
+function patchSource($key, $path, $base, $value) {
+    if ($key === 'CA_HOME') {
+        requireOk(PHP_VERSION_ID >= 80100, 'Apps Home requires PHP 8.1 or newer');
+        requireOk(hash('sha256', readSource(dirname($path).'/helpers.php')) === CA_HELPERS_SHA256,
+            'Unsupported Community Applications helpers.php');
+    }
+    if ($key === 'TEMPLATE_CACHE') {
+        $copy = stageSource($path, $base);
+        runPhp([__DIR__.'/dockerclient_speedup.php', $copy]);
+        return readSource($copy);
+    }
+    return match ($key) {
+        'STATS_INTERVAL' => str_replace('sleep(1);', "sleep($value);", $base),
+        'NCHAN_BATCH' => layoutSource($base),
+        'DOCKER_SPINNER' => panelSource($base),
+        'CA_HOME' => homeSource($base),
+    };
+}
+
+function prepareChange($root, $key, $value) {
+    [$relative, $on, $stockHash] = TARGETS[$key];
+    $path = "$root/$relative";
+    if ($key === 'STATS_INTERVAL') {
+        requireOk(is_string($value) && preg_match('/^([1-9]|[1-5][0-9]|60)$/D', $value), 'Invalid stats interval');
+        $enabled = $value !== '1';
+    } else {
+        requireOk($value === '0' || $value === $on, "Invalid setting: $key");
+        $enabled = $value === $on;
+    }
+
+    $backup = $path.'.dpspeedup.orig';
+    $saved = file_exists($backup) || is_link($backup);
+    if (!$saved && !$enabled && !file_exists($path)) return null;
+    $live = readSource($path);
+    if (!$saved) {
+        requireOk(!isPatched($key, $live), "Missing original backup: $backup");
+        if (!$enabled) return null;
+    }
+    $base = $saved ? readSource($backup) : $live;
+    requireOk(hash('sha256', $base) === $stockHash, 'Unsupported original: '.($saved ? $backup : $path));
+    requireOk($live === $base || isPatched($key, $live), "External change; keeping $path and backup");
+    if ($key === 'TEMPLATE_CACHE' && $enabled && $live !== $base) return null;
+    $next = $enabled ? patchSource($key, $path, $base, $value) : $base;
+    requireOk(!$enabled || isPatched($key, $next), "Unexpected patch output: $path");
+    if ($live === $next && $enabled) return null;
+    $candidate = stageSource($path, $next);
+    runPhp(['-l', $candidate]);
+    return compact('path', 'backup', 'saved', 'base', 'live', 'next', 'candidate', 'enabled');
+}
+
+function installChange($change) {
+    $path = $change['path'];
+    $backup = $change['backup'];
+    requireOk(readSource($path) === $change['live'] && readSource($change['candidate']) === $change['next'],
+        "Concurrent edit: $path");
+    if (!$change['saved']) {
+        // A hard link creates the backup without overwriting a concurrent install.
+        $copy = stageSource($path, $change['base']);
+        requireOk(link($copy, $backup), "Cannot save original: $backup");
+    }
+    requireOk(readSource($backup) === $change['base'] && readSource($path) === $change['live']
+        && rename($change['candidate'], $path), "Concurrent edit or replace failed: $path");
+}
+
+function retireBackup($change) {
+    $backup = $change['backup'];
+    requireOk(readSource($change['path']) === $change['base'] && readSource($backup) === $change['base']
+        && unlink($backup), "Cannot retire backup: $backup");
+}
+
+function applyChanges($changes) {
+    $installed = [];
+    try {
+        foreach ($changes as $change) {
+            installChange($change);
+            $installed[] = $change;
+            requireOk(readSource($change['path']) === $change['next'], "Verification failed: ".$change['path']);
+        }
+    } catch (RuntimeException $failure) {
+        $errors = [$failure->getMessage()];
+        foreach (array_reverse($installed) as $change) {
+            $path = $change['path'];
+            try {
+                $copy = stageSource($path, $change['live']);
+                requireOk(readSource($path) === $change['next'] && rename($copy, $path)
+                    && readSource($path) === $change['live'], "Manual recovery required: $path");
+                if (!$change['saved']) retireBackup($change);
+            } catch (RuntimeException $rollback) {
+                $errors[] = $rollback->getMessage();
+            }
+        }
+        throw new RuntimeException(implode('; ', $errors));
+    }
+    foreach ($changes as $change) {
+        if (!$change['enabled']) retireBackup($change);
+    }
+}
+
+function reconcile($root, $remove, $cfg) {
+    $cfg = $remove ? ['STATS_INTERVAL'=>'1'] : $cfg + ['TEMPLATE_CACHE'=>'1', 'STATS_INTERVAL'=>'5'];
+    $changes = [];
+    foreach (TARGETS as $key => $_) {
+        $change = prepareChange($root, $key, $cfg[$key] ?? '0');
+        if ($change) $changes[] = $change;
+    }
+    applyChanges($changes);
+}
+
+if (realpath($argv[0]) === __FILE__) {
+    openlog('docker-page-speedup', LOG_PID, LOG_USER);
+    try {
+        $lock = fopen(__FILE__, 'r');
+        requireOk($lock && flock($lock, LOCK_EX), 'Cannot lock patcher');
+        requireOk(in_array($argv[1] ?? '', ['apply','remove'], true), 'Expected apply or remove');
+        $remove = $argv[1] === 'remove';
+        $cfg = $remove ? [] : parse_ini_file('/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg', false, INI_SCANNER_RAW);
+        requireOk(is_array($cfg), 'Cannot load settings');
+        reconcile('/usr/local/emhttp/plugins', $remove, $cfg);
+    } catch (RuntimeException $e) {
+        fwrite(STDERR, $e->getMessage()."\n");
+        syslog(LOG_ERR, $e->getMessage());
+        exit(1);
+    }
+}
+]]>
+</INLINE>
+</FILE>
+
 <FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/apply.sh">
 <INLINE>
 <![CDATA[
 #!/bin/bash
-# apply.sh: config-driven application of the two Docker-page optimizations.
-#
-# Invoked:
-#   * at plugin install / every boot  (via the .plg <FILE Run>)
-#   * after Settings -> Apply          (via the page's #command)
-# Reads /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg (which
-# update.php has already written before calling us) and makes the live webGUI
-# match it. Idempotent, php -l verified with auto-rollback, fully reversible.
-TAG="docker-page-speedup"
-DIR="/usr/local/emhttp/plugins/docker.page.speedup"
-CFG="/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg"
-DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
-DCBAK="$DC.dpspeedup.orig"
-DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
-DLBAK="$DL.dpspeedup.orig"
-
-# --- read config (fall back to sane defaults) ------------------------------
-TEMPLATE_CACHE=1
-STATS_INTERVAL=5
-if [ -f "$CFG" ]; then
-  v=$(grep -E '^TEMPLATE_CACHE=' "$CFG" | head -1 | cut -d'"' -f2); [ -n "$v" ] && TEMPLATE_CACHE="$v"
-  v=$(grep -E '^STATS_INTERVAL='  "$CFG" | head -1 | cut -d'"' -f2); [ -n "$v" ] && STATS_INTERVAL="$v"
-fi
-case "$STATS_INTERVAL" in ''|*[!0-9]*) STATS_INTERVAL=5;; esac
-[ "$STATS_INTERVAL" -lt 1 ]  && STATS_INTERVAL=1
-[ "$STATS_INTERVAL" -gt 60 ] && STATS_INTERVAL=60
-
-# --- 1) DockerClient.php template-read caching (page-load speedup) ----------
-if [ -f "$DC" ]; then
-  if [ "$TEMPLATE_CACHE" = "1" ]; then
-    if ! grep -q 'templatesCache' "$DC"; then
-      cp -f "$DC" "$DCBAK"
-      php "$DIR/dockerclient_speedup.php" "$DC" >/dev/null 2>&1; rc=$?
-      if [ $rc -eq 0 ] && php -l "$DC" >/dev/null 2>&1; then
-        logger -t "$TAG" "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
-      else
-        cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-        case $rc in
-          0) why="the patched file failed php -l; restored the stock file" ;;
-          1) why="this Unraid version's DockerClient.php is not the code the patch expects; left it stock" ;;
-          *) why="the patch step could not read or write DockerClient.php (exit $rc); left it stock" ;;
-        esac
-        logger -t "$TAG" "template cache not applied: $why"
-      fi
-    fi
-  else
-    if grep -q 'templatesCache' "$DC" && [ -f "$DCBAK" ]; then
-      cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-      logger -t "$TAG" "template cache OFF, restored stock DockerClient.php"
-    fi
-  fi
-fi
-
-# --- 2) docker_load live-stats refresh interval (CPU/GPU load) --------------
-# The stock nchan pusher runs `docker stats` on every container every 1s while
-# the Docker page is open, forcing a full table repaint each second (heavy on
-# CPU and on the browser GPU). We reset to stock, then set the chosen interval.
-if [ -f "$DL" ]; then
-  [ -f "$DLBAK" ] || cp -f "$DL" "$DLBAK"   # capture pristine stock once (boot = stock)
-  cp -f "$DLBAK" "$DL"                        # always start from stock so it's re-configurable
-  if [ "$STATS_INTERVAL" -gt 1 ]; then
-    sed -i "s/sleep(1);/sleep(${STATS_INTERVAL});/" "$DL"
-    logger -t "$TAG" "docker stats refresh = ${STATS_INTERVAL}s"
-  else
-    logger -t "$TAG" "docker stats refresh = 1s (stock)"
-  fi
-  # respawn the running pusher (if the page is open) so the change takes effect now.
-  # Only kill the real pusher (a php process running the script), never a shell
-  # that merely references the path (matched by cmdline). Check the actual exe.
-  for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
-    [ "$p" = "$$" ] && continue
-    case "$(readlink -f /proc/$p/exe 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
-  done
-fi
-
-# Boot hardening. If the cache was asked for but is not present when we finish,
-# retry once after the system settles. DPS_RETRY stops it looping. (Earlier
-# versions ran the patch with python3, which stock Unraid does not include. At boot
-# Unraid installs plugins in file-name order, so a plugin that supplies python3 and
-# sorts after this one is not installed yet when this first runs.)
-if [ "$TEMPLATE_CACHE" = "1" ] && [ "${DPS_RETRY:-0}" != "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null; then
-  logger -t "$TAG" "template cache not applied on this pass; retrying in 90s"
-  nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
-fi
-exit 0
+set -eu
+cd "$(dirname "$0")"
+exec php lifecycle.php apply
 ]]>
 </INLINE>
 </FILE>
@@ -213,19 +585,9 @@ exit 0
 <INLINE>
 <![CDATA[
 #!/bin/bash
-# unpatch.sh: revert BOTH live patches to stock (called on plugin removal).
-TAG="docker-page-speedup"
-DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"; DCBAK="$DC.dpspeedup.orig"
-DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load";        DLBAK="$DL.dpspeedup.orig"
-
-[ -f "$DCBAK" ] && { cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"; logger -t "$TAG" "restored stock DockerClient.php"; }
-[ -f "$DLBAK" ] && { cp -f "$DLBAK" "$DL"; rm -f "$DLBAK"; logger -t "$TAG" "restored stock docker_load"; }
-# respawn only the real php pusher, never a shell that references the path
-for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
-  [ "$p" = "$$" ] && continue
-  case "$(readlink -f /proc/$p/exe 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
-done
-exit 0
+set -eu
+cd "$(dirname "$0")"
+exec php lifecycle.php remove
 ]]>
 </INLINE>
 </FILE>
@@ -235,6 +597,9 @@ exit 0
 <![CDATA[
 TEMPLATE_CACHE="1"
 STATS_INTERVAL="5"
+NCHAN_BATCH="0"
+DOCKER_SPINNER="0"
+CA_HOME="0"
 ]]>
 </INLINE>
 </FILE>
@@ -252,6 +617,9 @@ Title="Unraid Docker Page Speedup"
 $cfg = parse_plugin_cfg('docker.page.speedup');
 $tc  = $cfg['TEMPLATE_CACHE'] ?? '1';
 $si  = $cfg['STATS_INTERVAL'] ?? '5';
+$batch = $cfg['NCHAN_BATCH'] ?? '0';
+$spinner = $cfg['DOCKER_SPINNER'] ?? '0';
+$home = $cfg['CA_HOME'] ?? '0';
 ?>
 
 <form markdown="1" name="docker_page_speedup" method="POST" action="/update.php" target="progressFrame">
@@ -281,7 +649,31 @@ _Docker stats refresh interval_:
 > How often the Docker page refreshes live container CPU/memory stats. The stock
 > 1-second refresh runs `docker stats` on every container each second and repaints
 > the whole table, which is heavy on CPU and on the browser's GPU while the page is open.
-> A higher interval sharply cuts that load. Takes effect on the next Docker page load.
+> The interval changes when the stats collector next starts. Apply leaves a running collector alone.
+
+_Shared webGUI worker and footer checks_:
+: <select name="NCHAN_BATCH" size="1">
+  <?=mk_option($batch, "0", "Unraid default");?>
+  <?=mk_option($batch, "3", "Check workers in /proc and skip redundant footer work");?>
+  </select>
+
+> Changes the shared page layout. Unconfirmed workers keep the normal check. Reuses matching Docker log colors and temperature checks, and skips disabled NUT footer work on supported pages. Dashboard also checks for a running upsmon.
+
+_Docker Folders loading overlay_:
+: <select name="DOCKER_SPINNER" size="1">
+  <?=mk_option($spinner, "0", "Unraid default");?>
+  <?=mk_option($spinner, "1", "Skip the hidden table's initial overlay");?>
+  </select>
+
+> Skips the initial spinner only when the Folders frame is visible and the native table and actions are hidden. The table still loads and refreshes normally.
+
+_Community Applications Home_:
+: <select name="CA_HOME" size="1">
+  <?=mk_option($home, "0", "Community Applications default");?>
+  <?=mk_option($home, "1", "Optimize Home rankings and catalog checks");?>
+  </select>
+
+> Changes Community Applications include/exec.php. Apps can show a Modified Code warning. Disable before updating Community Applications. Unsupported files stop Apply; see the system log under docker-page-speedup.
 
 &nbsp;
 : <input type="submit" name="#apply" value="Apply"><input type="button" value="Done" onclick="done()">
@@ -296,7 +688,7 @@ _Docker stats refresh interval_:
 <![CDATA[
 **Unraid Docker Page Speedup**
 
-Makes the Unraid Docker page load faster and cuts its CPU/GPU load on systems with many containers. It caches container-template reads in the webGUI and lets you throttle how often the page refreshes live container stats. Configure it under Settings, Utilities, Unraid Docker Page Speedup, or click this plugin's bolt icon.
+Caches Docker template reads and lets you set the stats refresh interval. This fork adds optional shared webGUI checks, a quieter initial load for Docker Folders and faster Community Applications Home rankings. Apps can report Modified Code when Home is enabled. Configure under Settings, Utilities, Unraid Docker Page Speedup.
 ]]>
 </INLINE>
 </FILE>
@@ -304,6 +696,7 @@ Makes the Unraid Docker page load faster and cuts its CPU/GPU load on systems wi
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+set -e
 # seed persistent config on flash (preserve user settings across updates)
 mkdir -p /boot/config/plugins/docker.page.speedup
 [ -f /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg ] || \
@@ -312,7 +705,7 @@ mkdir -p /boot/config/plugins/docker.page.speedup
 chmod +x /usr/local/emhttp/plugins/docker.page.speedup/apply.sh \
          /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh
 # apply per the saved config
-bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh
+bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh || exit 1
 echo "----------------------------------------------------"
 echo " Unraid Docker Page Speedup installed."
 echo " Settings -> Utilities -> Unraid Docker Page Speedup (or the bolt icon)."
@@ -325,7 +718,8 @@ echo "----------------------------------------------------"
 <FILE Run="/bin/bash" Method="remove">
 <INLINE>
 <![CDATA[
-bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh 2>/dev/null
+set -e
+bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh || exit 1
 rm -rf /usr/local/emhttp/plugins/docker.page.speedup
 rm -rf /boot/config/plugins/docker.page.speedup
 ]]>

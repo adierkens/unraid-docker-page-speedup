@@ -1,3 +1,3 @@
 **Unraid Docker Page Speedup**
 
-Makes the Unraid Docker page load faster and cuts its CPU/GPU load on systems with many containers. It caches container-template reads in the webGUI and lets you throttle how often the page refreshes live container stats. Configure it under Settings, Utilities, Unraid Docker Page Speedup, or click this plugin's bolt icon.
+Caches Docker template reads and lets you set the stats refresh interval. This fork adds optional shared webGUI checks, a quieter initial load for Docker Folders and faster Community Applications Home rankings. Apps can report Modified Code when Home is enabled. Configure under Settings, Utilities, Unraid Docker Page Speedup.

@@ -8,6 +8,9 @@ Title="Unraid Docker Page Speedup"
 $cfg = parse_plugin_cfg('docker.page.speedup');
 $tc  = $cfg['TEMPLATE_CACHE'] ?? '1';
 $si  = $cfg['STATS_INTERVAL'] ?? '5';
+$batch = $cfg['NCHAN_BATCH'] ?? '0';
+$spinner = $cfg['DOCKER_SPINNER'] ?? '0';
+$home = $cfg['CA_HOME'] ?? '0';
 ?>
 
 <form markdown="1" name="docker_page_speedup" method="POST" action="/update.php" target="progressFrame">
@@ -37,7 +40,31 @@ _Docker stats refresh interval_:
 > How often the Docker page refreshes live container CPU/memory stats. The stock
 > 1-second refresh runs `docker stats` on every container each second and repaints
 > the whole table, which is heavy on CPU and on the browser's GPU while the page is open.
-> A higher interval sharply cuts that load. Takes effect on the next Docker page load.
+> The interval changes when the stats collector next starts. Apply leaves a running collector alone.
+
+_Shared webGUI worker and footer checks_:
+: <select name="NCHAN_BATCH" size="1">
+  <?=mk_option($batch, "0", "Unraid default");?>
+  <?=mk_option($batch, "3", "Check workers in /proc and skip redundant footer work");?>
+  </select>
+
+> Changes the shared page layout. Unconfirmed workers keep the normal check. Reuses matching Docker log colors and temperature checks, and skips disabled NUT footer work on supported pages. Dashboard also checks for a running upsmon.
+
+_Docker Folders loading overlay_:
+: <select name="DOCKER_SPINNER" size="1">
+  <?=mk_option($spinner, "0", "Unraid default");?>
+  <?=mk_option($spinner, "1", "Skip the hidden table's initial overlay");?>
+  </select>
+
+> Skips the initial spinner only when the Folders frame is visible and the native table and actions are hidden. The table still loads and refreshes normally.
+
+_Community Applications Home_:
+: <select name="CA_HOME" size="1">
+  <?=mk_option($home, "0", "Community Applications default");?>
+  <?=mk_option($home, "1", "Optimize Home rankings and catalog checks");?>
+  </select>
+
+> Changes Community Applications include/exec.php. Apps can show a Modified Code warning. Disable before updating Community Applications. Unsupported files stop Apply; see the system log under docker-page-speedup.
 
 &nbsp;
 : <input type="submit" name="#apply" value="Apply"><input type="button" value="Done" onclick="done()">
