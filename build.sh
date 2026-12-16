@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.12.16}"
+VERSION="${1:-2026.12.16a}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -44,6 +44,9 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Fix Apply and removal silently doing nothing when PHP changes its working directory during startup.
+
+##2026.12.16
 - This fork receives updates from adierkens/unraid-docker-page-speedup. It preserves existing Docker template caching and stats settings.
 - Optional shared webGUI worker, theme and footer checks reduce repeated work across pages.
 - Optional Docker Folders overlay suppression keeps the hidden table loading in the background.

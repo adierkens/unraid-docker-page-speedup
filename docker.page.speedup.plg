@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
 <!ENTITY author  "adierkens">
-<!ENTITY version "2026.12.16">
+<!ENTITY version "2026.12.16a">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "https://raw.githubusercontent.com/adierkens/unraid-docker-page-speedup/main/docker.page.speedup.plg">
 <!ENTITY support "https://github.com/adierkens/unraid-docker-page-speedup">
@@ -10,6 +10,9 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="7.3.2" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.12.16a
+- Fix Apply and removal silently doing nothing when PHP changes its working directory during startup.
+
 ##2026.12.16
 - This fork receives updates from adierkens/unraid-docker-page-speedup. It preserves existing Docker template caching and stats settings.
 - Optional shared webGUI worker, theme and footer checks reduce repeated work across pages.
@@ -576,7 +579,7 @@ if (realpath($argv[0]) === __FILE__) {
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-exec php lifecycle.php apply
+exec php "$PWD/lifecycle.php" apply
 ]]>
 </INLINE>
 </FILE>
@@ -587,7 +590,7 @@ exec php lifecycle.php apply
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-exec php lifecycle.php remove
+exec php "$PWD/lifecycle.php" remove
 ]]>
 </INLINE>
 </FILE>

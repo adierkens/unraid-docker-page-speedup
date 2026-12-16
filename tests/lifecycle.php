@@ -142,4 +142,34 @@ reconcile($dir, true, []);
 foreach ($originals as $file => $name) {
     check(readSource($file) === readSource("$fixtures/$name") && !file_exists("$file.dpspeedup.orig"), "Restore: $name");
 }
+
+// Exercise the packaged CLI entry point with Unraid's PHP startup directory change.
+$cli = str_replace(
+    ["'/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg'", "'/usr/local/emhttp/plugins'"],
+    ["__DIR__.'/settings.cfg'", '__DIR__'],
+    readSource("$dir/lifecycle.php"), $replacements
+);
+check($replacements === 2 && !str_contains($cli, '/boot/') && !str_contains($cli, '/usr/local/emhttp/'),
+    'CLI paths must be isolated to the test directory');
+check(file_put_contents("$dir/lifecycle.php", $cli) === strlen($cli), 'Cannot isolate lifecycle');
+foreach ($all as $key => $value) file_put_contents("$dir/settings.cfg", "$key=\"$value\"\n", FILE_APPEND);
+file_put_contents("$dir/startup.ini", "auto_prepend_file = \"$dir/prepend.php\"\n");
+file_put_contents("$dir/prepend.php", <<<'PHP'
+<?php
+if (!chdir(__DIR__.'/dynamix')) exit(1);
+if (basename($argv[0]) === 'lifecycle.php') file_put_contents(__DIR__.'/cwd-'.$argv[1], getcwd());
+PHP);
+foreach (['apply.sh'=>'apply', 'unpatch.sh'=>'remove'] as $wrapper => $action) {
+    passthru('PHP_INI_SCAN_DIR='.escapeshellarg(":$dir").' bash '.escapeshellarg("$dir/$wrapper"), $status);
+    check($status === 0 && readSource("$dir/cwd-$action") === realpath("$dir/dynamix"), "PHP startup: $wrapper");
+    foreach ($hashes as $path => $digest) {
+        $original = readSource("$fixtures/".$originals[$path]);
+        if ($action === 'apply') {
+            check(hash_file('sha256', $path) === $digest && readSource("$path.dpspeedup.orig") === $original,
+                "Wrapper did not patch $path");
+        } else {
+            check(readSource($path) === $original && !file_exists("$path.dpspeedup.orig"), "Wrapper did not restore $path");
+        }
+    }
+}
 echo "Verified installer, legacy upgrade, exact outputs, repeat apply, drift guards and restoration\n";
